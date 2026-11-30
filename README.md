@@ -11,7 +11,7 @@ Each part of the chapter is a separate video and a separate folder. Each experim
 | 14.1 | **Intro**: "Sense → Think → Act" | What an actuator is, and why it needs a driver | No code (concepts) |
 | 14.2 | **Relay**: "The Magnetic Hand" | Switch a 12 V lamp from the Serial Monitor | [`Part-2-Relay-Lamp`](Part-2-Relay-Lamp) |
 | 14.3 | **DC Motor**: "The Two-Way Street" | Speed and direction with an L298N | [`Part-3-DC-Motor-L298N`](Part-3-DC-Motor-L298N) |
-| 14.4 | **Servo**: "The Obedient Arm" | Turn a pot, the servo follows | Coming soon |
+| 14.4 | **Servo**: "The Obedient Arm" | Turn a pot, the servo follows | [`Part-4-Servo-Pot`](Part-4-Servo-Pot) |
 
 ---
 
@@ -227,10 +227,138 @@ Watch the duty value: the motor doesn't start at 1%. Note the duty where yours a
 
 ---
 
+## Part 14.4: ESP32 Servo (SG90) with a Potentiometer
+
+A servo is a motor that checks its own work. Inside it are a small DC motor, gears, a potentiometer on the output shaft and a control chip. You send it an angle as a pulse width, and it turns until its own pot agrees. Turn the knob on your pot, and the arm follows.
+
+### What you need
+
+| Part | Notes |
+|---|---|
+| ESP32 DevKit | Any ESP32 dev board with GPIO18 and GPIO34. Buy: [AliExpress](https://s.click.aliexpress.com/e/_c2IAMVUX) · [Amazon](https://amzn.to/493Wv5A) |
+| SG90 micro servo | Or an MG90S (metal gears). Three wires: brown, red, orange |
+| Potentiometer, 5–10 kΩ | Any linear pot. The ESP32 reads the ratio, so the exact value doesn't matter |
+| 5 V supply | For the servo only: a 5 V adapter, USB power bank breakout or 4×AA |
+| 100–470 µF capacitor | Across the servo's 5 V supply, to soak up start-up spikes |
+| Jumper wires + breadboard | |
+| USB data cable | A charge-only cable won't upload |
+
+### Wiring
+
+| From | To |
+|---|---|
+| Pot outer pin 1 | 3V3 |
+| Pot outer pin 2 | GND |
+| Pot middle pin (wiper) | GPIO34 |
+| Servo orange / yellow (signal) | GPIO18 |
+| Servo red (+) | **Separate 5 V supply +** |
+| Servo brown / black (GND) | 5 V supply − **and** ESP32 GND |
+| Capacitor | Across the 5 V supply (+ to +, − to −) |
+
+> **Don't power the servo from the 3V3 pin.** A moving servo can pull several hundred mA and will reset the ESP32. Give it its own 5 V and tie the grounds together.
+>
+> **Why GPIO34?** It's on **ADC1**. ADC2 pins stop working as soon as Wi-Fi is on, so keep analog inputs on GPIO32–39. GPIO34 is input-only, which is fine for a pot.
+>
+> Servo turns the wrong way? Swap the pot's two outer pins.
+
+### Software
+
+1. **Arduino IDE** with the **ESP32 board package** (core 3.x) installed.
+2. Board: **ESP32 Dev Module**.
+3. Library: install **ESP32Servo** by *Kevin Harrington*, **v3.x**, from the Library Manager. (The standard Arduino `Servo` library doesn't work on the ESP32.)
+4. Serial Monitor: **115200 baud**.
+
+### How the angle is sent
+
+The ESP32 sends one pulse every 20 ms (**50 Hz**). The pulse width is the angle:
+
+| Pulse width | Angle |
+|---|---|
+| 500 µs | 0° |
+| 1450 µs | 90° |
+| 2400 µs | 180° |
+
+The nominal servo range is 1000–2000 µs, but most SG90s need about 500–2400 µs for the full 0–180°. The sketch passes this range to `attach()`.
+
+### The sketch
+
+#### [`Ch14_3_Servo_Pot`](Part-4-Servo-Pot/Ch14_3_Servo_Pot/Ch14_3_Servo_Pot.ino): the pot sets the angle
+
+Every 20 ms (one servo frame, with `millis()`, no `delay()`), the sketch does five things:
+
+1. **Read** the pot with `analogRead()` (0–4095).
+2. **Average** 8 readings to calm the ADC noise.
+3. **Map** 0–4095 to 0–180°, and snap the last degree at each end to 0 and 180.
+4. **Filter**: only move if the angle changed by 2° or more (the deadband). This stops the jitter.
+5. **Write** the angle with `myServo.write()`.
+
+Expected Serial Monitor output as you turn the pot:
+
+```
+Ch14 Servo ready — turn the pot
+raw=0  commanded angle=0°  pulse≈500 µs
+raw=1024  commanded angle=45°  pulse≈975 µs
+raw=2048  commanded angle=90°  pulse≈1450 µs
+raw=4095  commanded angle=180°  pulse≈2400 µs
+```
+
+It prints the **commanded** angle, not the real one. Hold the horn so it can't move, and the number doesn't change. The servo knows where it is; the ESP32 never does.
+
+### Troubleshooting
+
+| Problem | Likely cause | Fix |
+|---|---|---|
+| ESP32 resets when the servo moves | Servo red on the 3V3 pin | Power the servo from a separate 5 V supply |
+| Servo twitches randomly or doesn't move | Servo GND not tied to ESP32 GND | Connect the 5 V supply GND to ESP32 GND |
+| Servo jitters even when the pot is still | Raw `analogRead()` sent straight to `write()` | Keep the averaging and the 2° deadband |
+| Servo buzzes or strains at 0° or 180° | Pulse range wider than your servo's end stops | Narrow `SERVO_MIN_US` / `SERVO_MAX_US` (try 600 / 2300) |
+| Pot reads 4095 or garbage once Wi-Fi is on | Pot on an ADC2 pin | Move it to an ADC1 pin (GPIO32–39) |
+| Servo turns the opposite way to the knob | Pot outer pins swapped | Swap the 3V3 and GND wires on the pot |
+| `ESP32Servo.h: No such file` | Library not installed | Install ESP32Servo v3.x from the Library Manager |
+| Upload fails | Charge-only USB cable | Use a data cable |
+
+### Key ideas
+
+- **Closed loop inside, open loop outside.** The servo compares its own pot with your pulse and corrects itself. The ESP32 gets no feedback at all.
+- **The angle is a pulse width,** repeated at 50 Hz. Not the duty cycle, not the voltage.
+- **End stops.** The gears can't go past about 0° and 180°. `write()` clamps angles to 0–180, so `write(200)` just gives 180. A pulse range that's too wide still pushes the gears into the stop.
+- **Filter noisy inputs.** Averaging smooths the ADC. A deadband stops tiny changes from moving the arm.
+- **ADC1 only with Wi-Fi.** Use GPIO32–39 for analog inputs in any project that will go online.
+- **Separate power, common ground.** Same rule as the relay and the DC motor.
+
+---
+
+## Chapter 14 complete
+
+| | Relay | DC Motor + L298N | Servo |
+|---|---|---|---|
+| **Metaphor** | The Magnetic Hand | The Two-Way Street | The Obedient Arm |
+| **Question it answers** | Is it on? | How fast, which way? | At what angle? |
+| **Signal** | Digital HIGH / LOW | PWM on ENA + 2 direction pins | 50 Hz pulse, 500–2400 µs |
+| **Driver** | Relay module | L298N H-bridge | Built into the servo |
+| **Code** | `digitalWrite()` | `ledcWrite()` + `digitalWrite()` | `myServo.write()` (ESP32Servo) |
+| **Power** | Isolated contacts, own supply | Own 6–12 V supply | Own 5 V supply |
+| **Feedback** | None | None | Inside the servo only. The ESP32 gets none |
+
+**The pattern:** a small signal decides, a separate supply does the work, and all grounds meet.
+
+### Chapter lab: night lamp + pointer
+
+Combine Part 14.2 and Part 14.4 on one ESP32. The LDR from Chapter 12 switches the relay lamp when it gets dark, and the pot still sets the servo. Both run at the same time.
+
+1. Relay on GPIO26, servo on GPIO18, pot on GPIO34, LDR on another ADC1 pin (GPIO32–39).
+2. One `loop()`, no `delay()`: a `millis()` timer for each job (Chapter 10).
+3. Add hysteresis to the lamp: on below one light level, off above a higher one, so it doesn't chatter at dusk.
+4. Separate 5 V for the servo, 12 V for the lamp, every GND tied together.
+
+Next: **Chapter 15, Power Management & Deep Sleep.** Everything so far ran on USB. Next, these builds become battery nodes that last for months.
+
+---
+
 ## About
 
 Made for the **IoTBhai Full-Stack IoT Engineer Bootcamp**, Phase 1.
-Tested on an ESP32 DevKit with ESP32 Arduino core 3.x, a 5 V 1-channel relay module with a 12 V lamp, and an L298N motor driver with a DC motor.
+Tested on an ESP32 DevKit with ESP32 Arduino core 3.x, a 5 V 1-channel relay module with a 12 V lamp, an L298N motor driver with a DC motor, and an SG90 servo with a 5 kΩ potentiometer.
 
 Some "Buy" links in this README are affiliate links. Buying through them supports the channel at no extra cost to you.
 More recommended parts: [amazon.com/shop/iotbhai](https://www.amazon.com/shop/iotbhai)
